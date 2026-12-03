@@ -13,6 +13,7 @@ enum HarnessReaderContractTests {
         openCodeGolden(suite)
         copilotGolden(suite)
         cursorGolden(suite)
+        antigravityGolden(suite)
     }
 
     private static func line(_ json: String) -> Data { Data(json.utf8) }
@@ -166,5 +167,57 @@ enum HarnessReaderContractTests {
         suite.expect(reader.parse(end, state: &state, now: now)
                         == [.turnEnded(now, completed: true, duration: nil)] && !state.turnOpen,
                      "a Cursor turn_ended finishes its turn")
+    }
+
+    private static func antigravityGolden(_ suite: TestSuite) {
+        let now = Date(timeIntervalSince1970: 1_790_088_000)
+        var state = AgentLogState()
+        let path = "/Users/me/.gemini/antigravity/brain/conv-123/.system_generated/logs/transcript.jsonl"
+        AntigravityReader.adopt(path: path, into: &state)
+        let reader = AgentProvider.antigravity.reader
+        suite.expect(state.session == "conv-123", "an Antigravity transcript path names the session")
+
+        let root = AgentLogRoot(provider: .antigravity, url: URL(fileURLWithPath: "/Users/me/.gemini/antigravity/brain", isDirectory: true))
+        suite.expect(root.accepts(path)
+                        && !root.accepts("/Users/me/.gemini/antigravity/brain/conv-123/.system_generated/logs/transcript_full.jsonl")
+                        && !root.accepts("/Users/me/.gemini/antigravity/brain/conv-123/scratch/other.jsonl"),
+                     "Antigravity log root accepts only the compact transcript.jsonl per session")
+
+        let prompt = line(#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-03T02:41:15Z","content":"hi"}"#)
+        let began = reader.parse(prompt, state: &state, now: now)
+        suite.expect(began.count == 2 && state.turnOpen, "an Antigravity user input opens a turn")
+
+        let step = line(#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-03T02:41:16Z","model":"gemini-4-neon-medium","input_tokens":16314,"cache_read_tokens":0,"output_tokens":92,"tool_calls":[{"name":"search_web","args":{}}]}"#)
+        let stepEntries = reader.parse(step, state: &state, now: now)
+        let stepUsage = stepEntries.compactMap { entry -> AgentUsageRecord? in
+            if case .usage(_, let record, _) = entry { return record }
+            return nil
+        }.first
+        suite.expect(state.turnOpen && state.model == "gemini-4-neon-medium"
+                        && stepUsage?.tokens.input == 16314 && stepUsage?.tokens.output == 92
+                        && stepUsage?.provider == .antigravity,
+                     "an Antigravity tool-calling planner response records tokens and keeps the turn open")
+
+        let toolOutput = line(#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-03T02:41:22Z","content":"ok"}"#)
+        suite.expect(reader.parse(toolOutput, state: &state, now: now).count == 1 && state.turnOpen,
+                     "an Antigravity tool result keeps the open turn active")
+
+        let reply = line(#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-03T02:41:30Z","model":"gemini-4-neon-high","input_tokens":3334,"cache_read_tokens":14257,"output_tokens":126,"content":"done"}"#)
+        let replyEntries = reader.parse(reply, state: &state, now: now)
+        let replyUsage = replyEntries.compactMap { entry -> AgentUsageRecord? in
+            if case .usage(_, let record, _) = entry { return record }
+            return nil
+        }.first
+        let ended = replyEntries.last.map { entry -> Bool in
+            if case .turnEnded(_, let completed, _) = entry { return completed }
+            return false
+        } ?? false
+        suite.expect(!state.turnOpen && ended && replyUsage?.tokens.cacheRead == 14257
+                        && replyUsage?.model == "gemini-4-neon-high",
+                     "a final Antigravity planner response without tool calls records usage and ends the turn")
+
+        suite.expect(AgentPricing.displayName("gemini-4-neon-high") == "Gemini 4 Neon High"
+                        && AgentPricing.displayName("gemini-2.5-pro") == "Gemini 2.5 Pro",
+                     "Gemini model names format readably")
     }
 }

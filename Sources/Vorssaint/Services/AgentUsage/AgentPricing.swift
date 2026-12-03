@@ -343,6 +343,13 @@ enum AgentPricing {
             let name = [words.first?.capitalized ?? "", version] + words.dropFirst().map(\.capitalized)
             return name.filter { !$0.isEmpty }.joined(separator: " ")
         }
+        if id.hasPrefix("gemini-") {
+            var parts = id.dropFirst(7).split(separator: "-").map(String.init)
+            parts.removeAll { $0 == "latest" }
+            parts.removeAll { $0.count >= 6 && $0.allSatisfy(\.isNumber) }
+            guard !parts.isEmpty else { return "Gemini" }
+            return (["Gemini"] + parts.map { $0.first?.isNumber == true ? $0 : $0.capitalized }).joined(separator: " ")
+        }
         guard id.hasPrefix("gpt-") else { return id }
         var parts = id.dropFirst(4).split(separator: "-").map(String.init)
         // An alias names whatever it points to today.
